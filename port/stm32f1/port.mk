@@ -7,4 +7,5 @@ PORT_BOOT_LD  := bootloader.ld
 PORT_APP_LD   := app.ld
 PORT_LIBDIR   := /usr/arm-none-eabi/lib/thumb/v7-m/nofp
 # bootloader installer, uploaded through the probe's old bootloader
-PORT_INSTALLER_SRC := port/stm32f1/installer.c port/stm32f1/installer_image.S
+PORT_INSTALLER_SRC := port/stm32f1/installer.c port/stm32f1/installer_image.S \
+                      port/stm32f1/st_boot_hook.S

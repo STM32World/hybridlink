@@ -126,6 +126,12 @@ void hal_init(void)
     /* SWD only: frees PA15, PB3 and PB4 */
     AFIO_MAPR = (AFIO_MAPR & ~(7u << 24)) | (2u << 24);
 
+    /* clear the reset flags: under a protected ST bootloader with the
+     * installer's power-on hook (st_boot_hook.S) a later software reset
+     * must not look like a power-on, or the hook would start the
+     * application again instead of leaving the probe in the bootloader */
+    RCC_CSR |= RCC_CSR_RMVF;
+
     hal_led(LED_RED);
 }
 

@@ -734,8 +734,10 @@ def install(sn, installer, app):
         time.sleep(2.0)
         reset_old_version(sn, v2)
         info(find(sn, wait=8.0))
-        print("hybridlink runs under ST's bootloader: update, set-type and\n"
-              "set-version work as usual; STLinkUpgrade restores ST's firmware")
+        print("hybridlink runs under ST's bootloader, which starts it at power-up\n"
+              "(the installer adds a power-on hook where the bootloader allows it);\n"
+              "update, set-type and set-version work as usual; STLinkUpgrade\n"
+              "restores ST's firmware")
         return
     usb.util.dispose_resources(d)
     print("hybridlink bootloader running, installing the application")

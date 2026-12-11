@@ -8,9 +8,13 @@
  * can be converted over USB only.
  *
  *   1. if the bootloader area already holds the embedded bootloader, skip
- *   2. refuse if the bootloader area is read or write protected: the last
- *      flash page (where ST's bootloader keeps its "application valid"
- *      marker) is erased so the old bootloader stays in update mode
+ *   2. if the bootloader area is read or write protected (ST's bootloader
+ *      on the cheap ST-Link/V2 clones), keep the old bootloader and add a
+ *      power-on hook to it (st_boot_hook.S) so it starts the hybridlink
+ *      application at power-up; the last flash page (where ST's bootloader
+ *      keeps its "application valid" marker) is erased so the old
+ *      bootloader stays in update mode and takes the application next.
+ *      If the old bootloader is not one the hook knows, refuse the same way
  *   3. otherwise write the bootloader page by page, verifying each page
  *   4. ask the hybridlink bootloader to stay in DFU (RAM mailbox) and reset
  *
@@ -40,6 +44,7 @@
 #define PAGE            1024u
 
 extern const uint8_t boot_image[], boot_image_end[];
+extern const uint8_t st_boot_hook[], st_boot_hook_ret[], st_boot_hook_end[];
 extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss, _estack;
 
 /* ---- flash ------------------------------------------------------------- */
@@ -151,17 +156,110 @@ static void __attribute__((noreturn)) reset(void)
     for (;;) { }
 }
 
-static void __attribute__((noreturn)) fail(void)
+/* invalidate this installer for the old bootloader */
+static void invalidate(void)
 {
-    /* invalidate this installer for the old bootloader, then blink */
     uint32_t last = FLASH_BASE_ADDR + FLASH_SIZE_KB * 1024u - PAGE;
     if (FLASH_SIZE_KB >= 64 && FLASH_SIZE_KB <= 512)
         erase(last);
+}
+
+static void __attribute__((noreturn)) fail(void)
+{
+    invalidate();
     for (int i = 0; i < 40; i++) {
         led(i & 1);
         spin(100000);
     }
     reset();
+}
+
+/* ---- power-on hook for a protected old bootloader ------------------------ */
+/*
+ * Read protection write-protects only the first 4 KiB; ST's bootloaders
+ * keep their reset handler and most of their code above that. The hook
+ * goes into page 14 (0x08003800, blank in the bootloaders seen), and a
+ * B.W to it replaces two NOPs at the start of the old bootloader's start-up
+ * code: at its reset handler, or where a short entry stub
+ * (ldr r0,=init; blx r0; ldr r0,=main; bx r0) continues. Nothing else of the
+ * old bootloader changes; the hook continues after the replaced NOPs.
+ */
+#define HOOK_ADDR       0x08003800u
+#define T_NOP           0x46C0u
+
+static uint16_t hw(uint32_t a)
+{
+    return *(const volatile uint16_t *)a;
+}
+
+static void encode_bw(uint32_t from, uint32_t to, uint16_t out[2])
+{
+    int32_t off = (int32_t)(to - (from + 4u));
+    uint32_t s = ((uint32_t)off >> 24) & 1u;
+    uint32_t i1 = ((uint32_t)off >> 23) & 1u, i2 = ((uint32_t)off >> 22) & 1u;
+    uint32_t j1 = (~(i1 ^ s)) & 1u, j2 = (~(i2 ^ s)) & 1u;
+    out[0] = (uint16_t)(0xF000u | (s << 10) | (((uint32_t)off >> 12) & 0x3FFu));
+    out[1] = (uint16_t)(0x9000u | (j1 << 13) | (j2 << 11) | (((uint32_t)off >> 1) & 0x7FFu));
+}
+
+/* two NOPs to replace, or our B.W from an earlier install */
+static bool hook_slot(uint32_t a)
+{
+    if (a < BOOT_BASE + 4u * PAGE || a + 4u > HOOK_ADDR || a % PAGE > PAGE - 4u)
+        return false;
+    uint16_t bw[2];
+    encode_bw(a, HOOK_ADDR, bw);
+    return (hw(a) == T_NOP && hw(a + 2) == T_NOP) ||
+           (hw(a) == bw[0] && hw(a + 2) == bw[1]);
+}
+
+static uint32_t find_hook_slot(void)
+{
+    uint32_t e = *(const volatile uint32_t *)(BOOT_BASE + 4u);
+    if (!(e & 1u))
+        return 0;
+    e &= ~1u;
+    if (hook_slot(e))
+        return e;
+    if (e >= BOOT_BASE + 4u * PAGE && e + 16u <= HOOK_ADDR &&
+        hw(e) == 0x4801u && hw(e + 2) == 0x4780u &&
+        hw(e + 4) == 0x4801u && hw(e + 6) == 0x4700u) {
+        uint32_t t = *(const volatile uint32_t *)(e + 12u);
+        if ((t & 1u) && hook_slot(t & ~1u))
+            return t & ~1u;
+    }
+    return 0;
+}
+
+static bool hook_old_bootloader(void)
+{
+    uint32_t slot = find_hook_slot();
+    uint32_t len = (uint32_t)(st_boot_hook_end - st_boot_hook);
+    static uint8_t buf[PAGE];
+    if (!slot || len > PAGE)
+        return false;
+
+    memcpy(buf, st_boot_hook, len);
+    uint32_t ret = (slot + 4u) | 1u;
+    memcpy(buf + (st_boot_hook_ret - st_boot_hook), &ret, 4);
+    if (memcmp((const void *)HOOK_ADDR, buf, len) != 0) {
+        const uint8_t *f = (const uint8_t *)HOOK_ADDR;
+        for (uint32_t i = 0; i < PAGE; i++)
+            if (f[i] != 0xFF)
+                return false;                   /* the page is in use */
+        if (!program(HOOK_ADDR, buf, len) ||
+            memcmp((const void *)HOOK_ADDR, buf, len) != 0)
+            return false;
+    }
+
+    uint16_t bw[2];
+    encode_bw(slot, HOOK_ADDR, bw);
+    if (hw(slot) == bw[0] && hw(slot + 2) == bw[1])
+        return true;
+    uint32_t page = slot & ~(PAGE - 1u);
+    memcpy(buf, (const void *)page, PAGE);
+    memcpy(buf + (slot - page), bw, 4);
+    return write_page(page, buf, PAGE);
 }
 
 /* ---- installer ----------------------------------------------------------- */
@@ -191,12 +289,19 @@ static void install(void)
      * F103 read protection also write-protects the first 4 KiB (pages 0..3)
      * against any code; some F103 clones (used on cheap ST-Link/V2 copies)
      * may not, so with read protection set try those pages instead */
-    if ((FLASH_WRPR & 0xFu) != 0xFu)
-        fail();
-    if (FLASH_OBR & OBR_RDPRT)
+    bool prot = (FLASH_WRPR & 0xFu) != 0xFu;
+    if (!prot && (FLASH_OBR & OBR_RDPRT))
         for (uint32_t off = 0; off < 4 * PAGE; off += PAGE)
             if (!page_writable(BOOT_BASE + off))
-                fail();
+                prot = true;
+    if (prot) {
+        /* the old bootloader stays; with the hook it starts hybridlink at
+         * power-up. Either way it takes the application next */
+        if ((FLASH_WRPR & 0xEu) != 0xEu || !hook_old_bootloader())
+            fail();
+        invalidate();
+        reset();
+    }
 
     led(true);
     /* the vector table page last, so a cut short install is less likely

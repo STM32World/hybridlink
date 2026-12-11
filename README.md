@@ -342,9 +342,10 @@ uses), and lets it run. The installer is an ordinary application at
   read protection set it checks those pages with a write that changes no
   bit (a halfword programmed with the value it already has) and goes ahead
   only if all of them accept it, for an F103 clone that does not enforce
-  the rule. When it refuses it erases the "application valid" marker in
-  the last flash word, so ST's bootloader stays in update mode, and the
-  tool installs `app.bin` under ST's bootloader instead (see below);
+  the rule. When it refuses it adds a power-on hook to ST's bootloader
+  (see below), erases the "application valid" marker in the last flash
+  word, so ST's bootloader stays in update mode, and the tool installs
+  `app.bin` under ST's bootloader instead;
 * otherwise writes the bootloader page by page, the vector table page last,
   and restarts into the new bootloader's DFU mode.
 
@@ -370,6 +371,16 @@ own. `update` then writes through ST's update protocol instead of
 dfu-util, and `set-type` tells ST's bootloader to start the application
 again (it stays in update mode after a software reset). STLinkUpgrade can
 put ST's firmware back at any time.
+
+Since 0.9.7 the installer also adds a small power-on hook to a protected
+ST bootloader, in a blank page above the protected 4 KiB, and points the
+bootloader's start-up at it. At a power-on reset with a complete hybridlink
+application (its `HLNK` marker and ST's "application valid" word) the hook
+starts hybridlink directly; after any other reset, or with another
+application, ST's bootloader runs unchanged. ST's V2 bootloader on the
+cheap clones would otherwise wait for a host after every power-up. The
+installer adds the hook only to a start-up sequence it recognises and
+otherwise leaves the bootloader as it is.
 
 On a probe running DAPLink (STM32F103 hardware, HIC ID `97969908`, as on a
 Jolt Connect or Streamline Connect), `hybridlink install` uses
@@ -412,8 +423,8 @@ dfu-util -d 0483:3748 -a 0 -D build/app.bin -R
 ```
 
 `hybridlink start-app` leaves the bootloader again without writing
-anything (a probe under ST's V2 bootloader, see the clone section below,
-needs it after every power-up).
+anything (a probe under ST's V2 bootloader that was installed before
+0.9.7, see the clone section below, needs it after every power-up).
 
 The usual ST-Link udev rules (as shipped with STM32CubeIDE / stlink) already
 cover `0483:3748`, so no extra rule is needed.
@@ -718,16 +729,18 @@ Things to know:
   `install` asks you to unplug the probe, plug it in again and run it
   straight away. Close STM32CubeIDE first: it opens ST-Links as they
   appear and starts their firmware.
-* **ST's V2 bootloader does not start the application by itself.** After
-  power-up it waits in update mode until a host sends "exit DFU" (`F3 07`).
-  ST's tools, st-flash and OpenOCD send it, after which hybridlink
-  re-enumerates as `0483:3752`, so the first tool run after plugging in
-  may fail and the second works. Host software for CMSIS-DAP and J-Link
-  mode (pyOCD, probe-rs, OpenOCD's cmsis-dap driver, SEGGER's tools) does
-  not know that command, so in those modes start the application after
-  plugging in with `hybridlink start-app`, which sends `F3 07`, waits for
-  the probe to come back and checks that hybridlink runs. The other
-  `hybridlink` commands start the application themselves when they need it.
+* **Hybridlink starts at power-up.** ST's V2 bootloader on its own waits
+  after every power-up until a host sends "exit DFU" (`F3 07`), which host
+  software for CMSIS-DAP and J-Link mode never does. `install` therefore
+  adds a small power-on hook in the part of the bootloader area that read
+  protection leaves writable: at a power-on reset with a complete hybridlink
+  application in place it starts hybridlink directly, in every mode. Any
+  other reset, or any other application (ST's firmware after
+  STLinkUpgrade), goes to ST's bootloader as before, so `update`,
+  `set-type` and STLinkUpgrade keep working. Probes installed with
+  hybridlink before 0.9.7 get the hook when `hybridlink install` is run
+  again; until then `hybridlink start-app` starts the application after
+  plugging in.
 * **Serial number.** ST's V2 firmware and bootloader send the 12 UID bytes
   raw; hybridlink reports them as hex, each 32-bit word byte-reversed, as
   the V2-1 does. The `hybridlink` tool maps one to the other, so
