@@ -771,6 +771,12 @@ Tested on a Jolt Connect against an STM32F407:
 * target swapped while the probe stays powered (Streamline blades,
   H723 -> C551) since 0.9.2: CubeProgrammer and st-info find the new
   target without a replug of the probe
+* SWD error recovery since 0.9.7: an access port transaction that never
+  completes (an STM32H723 FMC read waiting for a memory that is not
+  there) is aborted, and after a protocol error (no ACK) the probe
+  resynchronises with a line reset, so only the command that hit it fails;
+  before, st-info reported an unknown device (`chipid 0x000`) until its
+  next run, or until the target was powered off
 * `hybridlink probe` / `hybridlink target` since 0.9.4: STM32H723 named
   (device, revision, core, flash size; CubeProgrammer agrees) in ST-Link,
   CMSIS-DAP and J-Link mode; refused during OpenOCD sessions (hla,
