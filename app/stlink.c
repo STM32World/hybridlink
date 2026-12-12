@@ -397,6 +397,8 @@ static uint32_t debug_command(const uint8_t *c, uint8_t *r)
          * in JTAG mode and powered down: ask the target, and connect again
          * unless the same, powered up DP answers. */
         uint32_t id = 0, cs = 0;
+        if (idcode)
+            swd_clear_errors();     /* a transaction may still be pending */
         if (!idcode || dp_read(0x00, &id) != STLINK_OK || id != idcode ||
             dp_read(0x04, &cs) != STLINK_OK || (cs & 0xA0000000u) != 0xA0000000u) {
             idcode = 0;

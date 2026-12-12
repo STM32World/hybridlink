@@ -202,6 +202,11 @@ static unsigned transfer(unsigned req, uint32_t *data)
     return ack;
 }
 
+/* Retry on WAIT. When the budget runs out, the AP transaction the DP is
+ * waiting for is still pending (a stalled bus, a target reset in the middle
+ * of an access) and the DP answers WAIT to everything but IDCODE, CTRL/STAT
+ * and ABORT until it completes, which it may never do. ABORT.DAPABORT
+ * cancels it, so the next command and the next connect find a working DP. */
 static unsigned transfer_retry(unsigned req, uint32_t *data)
 {
     unsigned ack;
@@ -209,6 +214,25 @@ static unsigned transfer_retry(unsigned req, uint32_t *data)
     do {
         ack = transfer(req, data);
     } while (ack == SWD_ACK_WAIT && --n);
+    if (ack == SWD_ACK_WAIT) {
+        uint32_t abort = 0x01;          /* DAPABORT */
+        transfer(DP_ABORT, &abort);
+        select_valid = false;
+        csw_valid = false;
+        tar_valid = false;
+    } else if (ack == SWD_ERR_NOACK) {
+        /* A DP that saw a protocol error ignores everything until a line
+         * reset; without one a single glitch fails the rest of the host's
+         * session. Line reset and the IDCODE read that leaves the reset
+         * state, so the next command finds the DP listening (SELECT is
+         * kept by the DP, the caches are dropped anyway). */
+        uint32_t id;
+        swd_line_reset();
+        transfer_bits(0x2u | DP_IDCODE, &id);
+        select_valid = false;
+        csw_valid = false;
+        tar_valid = false;
+    }
     return ack;
 }
 
@@ -469,10 +493,14 @@ uint8_t ap_read(uint8_t ap, uint8_t addr, uint32_t *val)
     return ack_to_status(transfer_retry(0x2u | DP_RDBUFF, val), true);
 }
 
+/* clear the sticky errors and cancel a pending AP transaction; a DP
+ * answers an ABORT write even while it answers WAIT to everything else */
 uint8_t swd_clear_errors(void)
 {
-    uint32_t abort = 0x1E;   /* ORUNERRCLR | WDERRCLR | STKERRCLR | STKCMPCLR */
-    return ack_to_status(transfer_retry(DP_ABORT, &abort), false);
+    /* ORUNERRCLR | WDERRCLR | STKERRCLR | STKCMPCLR | DAPABORT */
+    uint32_t abort = 0x1F;
+    tar_valid = false;                  /* an aborted access leaves TAR open */
+    return ack_to_status(transfer(DP_ABORT, &abort), false);
 }
 
 /* Dormant -> SWD (ADIv5.2 / ADIv6 SWJ-DP, from the published spec): a DP
@@ -516,6 +544,8 @@ uint8_t swd_wakeup(uint32_t *idcode)
         if (ack != SWD_ACK_OK)
             return ack_to_status(ack, false);
     }
+    /* also cancels an AP transaction left pending by an earlier session,
+     * else the SELECT write below gets WAIT forever */
     swd_clear_errors();
     return dp_write(DP_SELECT, 0);
 }
