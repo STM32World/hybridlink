@@ -61,9 +61,13 @@ bool image_valid(void)
     return true;
 }
 
+/* a DFU download started and not yet manifested */
+static bool dfu_partial;
+
 bool image_erase(uint32_t page)
 {
     if (page == APP_BASE) {
+        dfu_partial = false;
         memset(first_page, 0xFF, sizeof(first_page));
         first_page_pending = true;
     }
@@ -92,6 +96,18 @@ bool image_commit(void)
         return true;
     first_page_pending = false;
     return hal_flash_write(APP_BASE, first_page, hal_flash_page_size());
+}
+
+void image_discard(void)
+{
+    first_page_pending = false;
+}
+
+/* ST's updater (and the hybridlink tool, web UI) erase the "application
+ * valid" word in the last flash word first and write it last */
+static bool st_upload_complete(void)
+{
+    return *(const uint32_t *)(image_flash_end() - 4u) == 0xA50027D3u;
 }
 
 /* ---- standard DFU (interface 1) --------------------------------------- */
@@ -127,6 +143,8 @@ void tud_dfu_download_cb(uint8_t alt, uint16_t block, const uint8_t *data, uint1
         }
         erased_upto += hal_flash_page_size();
     }
+    if (block == 0)
+        dfu_partial = true;
     tud_dfu_finish_flashing(image_write(addr, data, len) ? DFU_STATUS_OK : DFU_STATUS_ERR_PROG);
 }
 
@@ -138,6 +156,7 @@ void tud_dfu_manifest_cb(uint8_t alt)
         return;
     }
     manifested = true;
+    dfu_partial = false;
     hal_led(LED_RED);
     tud_dfu_finish_flashing(image_valid() ? DFU_STATUS_OK : DFU_STATUS_ERR_FIRMWARE);
 }
@@ -163,6 +182,10 @@ uint16_t tud_dfu_upload_cb(uint8_t alt, uint16_t block, uint8_t *data, uint16_t 
 void tud_dfu_abort_cb(uint8_t alt)
 {
     (void)alt;
+    if (dfu_partial) {
+        image_discard();
+        dfu_partial = false;
+    }
 }
 
 void tud_dfu_detach_cb(void)
@@ -218,10 +241,21 @@ int main(void)
             hal_led(on ? LED_BLUE : LED_OFF);
         }
         if (st_proto_exit_requested()) {
-            image_commit();
+            /* the held back first page only goes to flash after a complete
+             * upload: an interrupted DFU download, or an ST protocol upload
+             * that never wrote the valid word, leaves the probe in here */
+            if (!dfu_partial && st_upload_complete())
+                image_commit();
+            else
+                image_discard();
             restart();
         }
-        if (leave && image_valid())
-            restart();
+        if (leave) {
+            /* DETACH without a startable image does nothing: it must not
+             * fire later, in the middle of the next download */
+            if (image_valid())
+                restart();
+            leave = false;
+        }
     }
 }
