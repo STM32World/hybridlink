@@ -427,12 +427,19 @@ async function dfuDownload(buf) {
   const n = Math.ceil(data.length / DFU.XFER);
   const bar = $('progress');
   bar.hidden = false; bar.max = n; bar.value = 0;
-  for (let i = 0; i < n; i++) {
-    await dfuCtl(ifn, DFU.DNLOAD, i, data.subarray(i * DFU.XFER, (i + 1) * DFU.XFER));
-    await dfuWait(ifn, [DFU.DNLOAD_IDLE]);
-    bar.value = i + 1;
+  try {
+    for (let i = 0; i < n; i++) {
+      await dfuCtl(ifn, DFU.DNLOAD, i, data.subarray(i * DFU.XFER, (i + 1) * DFU.XFER));
+      await dfuWait(ifn, [DFU.DNLOAD_IDLE]);
+      bar.value = i + 1;
+    }
+    await dfuCtl(ifn, DFU.DNLOAD, n, new Uint8Array(0));      // end: manifest
+  } catch (e) {
+    /* drop the unfinished image: the probe stays in its bootloader */
+    try { await dfuCtl(ifn, DFU.ABORT, 0); } catch (e2) { /* gone */ }
+    bar.hidden = true;
+    throw e;
   }
-  await dfuCtl(ifn, DFU.DNLOAD, n, new Uint8Array(0));        // end: manifest
   await dfuWait(ifn, [DFU.IDLE, 8]);
   bar.hidden = true;
   log(`${data.length} bytes written, starting the application`);
