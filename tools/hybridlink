@@ -21,7 +21,7 @@
                                       for this after every power-up
   hybridlink update [app.bin] [--serial SN]
                                       switch to the bootloader and flash the
-                                      application (dfu-util, or ST's protocol
+                                      application (DFU, or ST's protocol
                                       when the probe kept ST's bootloader)
   hybridlink install [image] [--app app.bin] [--serial SN]
                                       replace the probe's bootloader (ST's,
@@ -62,7 +62,6 @@ DAP_IDS = ((0x0D28, 0x0204),)            # hybridlink in CMSIS-DAP mode
 WCH_IDS = ((0x1A86, 0x8010),)            # hybridlink in WCH-Link mode
 JLINK_IDS = ((0x1366, 0x0105),)          # hybridlink in J-Link mode
 HL_IDS = DAP_IDS + WCH_IDS + JLINK_IDS   # non-ST identities
-DFU_ID = "0483:3748"
 MODES = {"stlink": 0, "st": 0, "st-link": 0, "dap": 1, "daplink": 1, "cmsis-dap": 1,
          "wch": 2, "wchlink": 2, "jlink": 3, "j-link": 3}
 MODE_NAMES = {0: "ST-Link", 1: "CMSIS-DAP", 2: "WCH-Link", 3: "J-Link"}
@@ -333,16 +332,104 @@ def enter_dfu(d):
     usb.util.dispose_resources(d)
 
 
+# ---- DFU 1.1 download ---------------------------------------------------------
+#
+# The hybridlink bootloader's interface 1 is a standard DFU 1.1 function
+# (manifestation tolerant): DNLOAD blocks of wTransferSize bytes, a zero
+# length DNLOAD to manifest, DETACH to start the application.
+
+DFU_DETACH, DFU_DNLOAD, DFU_GETSTATUS, DFU_CLRSTATUS, DFU_ABORT = 0, 1, 3, 4, 6
+DFU_IDLE, DFU_DNLOAD_IDLE, DFU_MANIFEST_WAIT_RESET, DFU_ERROR = 2, 5, 8, 10
+
+
+def dfu_interface(d):
+    """(interface number, wTransferSize) of the device's DFU interface"""
+    for itf in d.get_active_configuration():
+        if itf.bInterfaceClass == 0xFE and itf.bInterfaceSubClass == 0x01:
+            x = bytes(itf.extra_descriptors)
+            size = 1024
+            while len(x) >= 2 and x[0]:
+                if x[1] == 0x21 and x[0] >= 7:     # DFU functional descriptor
+                    size = x[5] | (x[6] << 8)
+                x = x[x[0]:]
+            return itf.bInterfaceNumber, size
+    return None, 0
+
+
+def dfu_status(d, ifn):
+    r = d.ctrl_transfer(0xA1, DFU_GETSTATUS, 0, ifn, 6, 5000)
+    return r[0], r[1] | (r[2] << 8) | (r[3] << 16), r[4]
+
+
+def dfu_wait(d, ifn, states):
+    while True:
+        status, poll, state = dfu_status(d, ifn)
+        if status:
+            raise usb.core.USBError(f"DFU error status {status} in state {state}")
+        if state in states:
+            return
+        time.sleep(max(poll, 5) / 1000)
+
+
 def dfu_flash(sn, image):
-    """flash the application with dfu-util; its final USB reset may race
-    the probe restarting by itself, so a completed download counts"""
-    p = subprocess.run(["dfu-util", "-d", DFU_ID, "-S", sn, "-a", "0", "-D", image, "-R"],
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    lines = [l for l in p.stdout.replace("\r", "\n").splitlines()
-             if l.strip() and not l.startswith("Download\t")]
-    if p.returncode and "Done!" not in p.stdout:
-        print("\n".join(lines))
+    """write an application image through the hybridlink bootloader's DFU
+    interface and start it"""
+    data = open(image, "rb").read()
+    d = wait_bootloader(sn, 5.0, want=2)
+    if d is None:
+        print("the probe's hybridlink bootloader was not found")
         return False
+    ifn, size = dfu_interface(d)
+    if ifn is None:
+        print("the bootloader has no DFU interface")
+        return False
+    try:
+        try:
+            if d.is_kernel_driver_active(ifn):
+                d.detach_kernel_driver(ifn)
+        except (NotImplementedError, usb.core.USBError):
+            pass
+        usb.util.claim_interface(d, ifn)
+        _, _, state = dfu_status(d, ifn)
+        if state == DFU_ERROR:
+            d.ctrl_transfer(0x21, DFU_CLRSTATUS, 0, ifn, None, 1000)
+        elif state != DFU_IDLE:
+            d.ctrl_transfer(0x21, DFU_ABORT, 0, ifn, None, 1000)
+        n = (len(data) + size - 1) // size
+        for i in range(n):
+            d.ctrl_transfer(0x21, DFU_DNLOAD, i, ifn, data[i * size:(i + 1) * size], 5000)
+            dfu_wait(d, ifn, (DFU_DNLOAD_IDLE,))
+            print(f"\r  writing {os.path.basename(image)}: {(i + 1) * 100 // n:3d} %",
+                  end="", flush=True)
+        print()
+        d.ctrl_transfer(0x21, DFU_DNLOAD, n, ifn, None, 5000)      # end: manifest
+        try:
+            dfu_wait(d, ifn, (DFU_IDLE, DFU_MANIFEST_WAIT_RESET))
+        except usb.core.USBError as e:
+            # the image is complete; a bootloader up to 0.9.7 may restart
+            # into it before answering (a DETACH sent earlier stayed armed)
+            if "error status" in str(e):
+                raise
+    except BaseException as e:
+        # tell the bootloader to drop the unfinished image (0.9.8 on: the
+        # vector page stays erased, the probe stays in DFU)
+        try:
+            d.ctrl_transfer(0x21, DFU_ABORT, 0, ifn, None, 1000)
+        except usb.core.USBError:
+            pass
+        usb.util.dispose_resources(d)
+        if isinstance(e, KeyboardInterrupt):
+            sys.exit("\ninterrupted: the probe stays in its bootloader, "
+                     "run hybridlink update again")
+        if not isinstance(e, usb.core.USBError):
+            raise
+        print(f"\n  DFU download failed: {e}")
+        return False
+    try:                                    # the bootloader restarts at once
+        d.ctrl_transfer(0x21, DFU_DETACH, 1000, ifn, None, 1000)
+    except usb.core.USBError:
+        pass
+    usb.util.dispose_resources(d)
     print(f"  {os.path.basename(image)} written")
     return True
 
@@ -506,8 +593,24 @@ def st_upload(d, image, base=0x08004000):
     usb.util.dispose_resources(d)
 
 
+def dfu_leave(d):
+    """make the hybridlink bootloader start the application with DFU DETACH.
+    Unlike F3 07 it never writes the first page an interrupted download
+    held back, so it cannot start a half written image (bootloaders up to
+    0.9.7 commit that page on F3 07)"""
+    ifn, _ = dfu_interface(d)
+    try:
+        usb.util.claim_interface(d, ifn)
+        d.ctrl_transfer(0x21, DFU_DETACH, 1000, ifn, None, 1000)
+    except usb.core.USBError:
+        pass
+    usb.util.dispose_resources(d)
+
+
 def st_leave(d):
     """make ST's bootloader start the application"""
+    if interfaces(d) == 2:
+        return dfu_leave(d)
     d = st_hello(d)
     try:
         cmd(d, [0xF3, 0x07])
@@ -548,8 +651,8 @@ def wait_app(sn, timeout):
 
 
 def start_app(d):
-    """leave the bootloader with F3 07 (ST's protocol; the hybridlink
-    bootloader answers it on interface 0 too) and check the application"""
+    """leave the bootloader (F3 07 for ST's, DFU DETACH for the hybridlink
+    one) and check the application"""
     sn = serial_of(d)
     if d.idProduct != BOOT_PID or st_v2_app(d):
         o = hl_versions(d)
@@ -695,7 +798,7 @@ def install_daplink(d, image, app):
     usb.util.dispose_resources(b)
     print("hybridlink bootloader running, installing the application")
     if not dfu_flash(hsn, app):
-        sys.exit("dfu-util failed; run hybridlink update to retry")
+        sys.exit("installing the application failed; run hybridlink update to retry")
     time.sleep(2.0)
     info(find(hsn, wait=8.0))
 
@@ -740,7 +843,7 @@ def install(sn, installer, app):
     usb.util.dispose_resources(d)
     print("hybridlink bootloader running, installing the application")
     if not dfu_flash(sn, app):
-        sys.exit("dfu-util failed")
+        sys.exit("installing the application failed; run hybridlink update to retry")
     time.sleep(2.0)
     reset_old_version(sn, v2)
     info(find(sn, wait=8.0))

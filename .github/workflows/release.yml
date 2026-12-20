@@ -69,8 +69,7 @@ jobs:
           body: |
             * `hybridlink-${{ env.VERSION }}.tar.gz` / `.zip`: the `hybridlink` tool
               (`bin/`) with all firmware images (`share/hybridlink/`). Unpack and run
-              `bin/hybridlink install` (Python 3 with `pyusb` and `cryptography`, and
-              `dfu-util`), or on Windows `python bin\hybridlink install`.
+              `bin/hybridlink install` (Python 3 with `pyusb` and `cryptography`), or on Windows `python bin\hybridlink install`.
             * `hybridlink-daplink.bin`: for probes running DAPLink, drag and drop onto
               the DAPLINK drive, then reconnect the probe.
             * `hybridlink-full.bin`: bootloader + application for flashing over SWD at

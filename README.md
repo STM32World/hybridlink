@@ -208,7 +208,7 @@ has
 * `hybridlink-<version>.tar.gz` / `.zip`: the `hybridlink` tool (`bin/`) and
   all firmware images (`share/hybridlink/`). Unpack it and run
   `bin/hybridlink install` (on Windows `python bin\hybridlink install`). It
-  needs Python 3 with `pyusb` and `cryptography`, and `dfu-util`.
+  needs Python 3 with `pyusb` and `cryptography`.
 * `hybridlink-daplink.bin`: for probes running DAPLink, drag and drop onto
   the DAPLINK drive (see [Installing](#installing)).
 * `hybridlink-full.bin`: bootloader and application, for flashing over SWD.
@@ -297,7 +297,7 @@ Outputs in `build/`:
   (drag and drop onto the DAPLINK drive, then `hybridlink update`)
 
 The host tool `tools/hybridlink` (Python 3 with `pyusb`; `cryptography` for
-talking to ST's bootloader; `dfu-util`) runs from the source tree as it is,
+talking to ST's bootloader) runs from the source tree as it is,
 or is installed with the images it uses:
 
 ```bash
@@ -348,9 +348,9 @@ uses), and lets it run. The installer is an ordinary application at
 * otherwise writes the bootloader page by page, the vector table page last,
   and restarts into the new bootloader's DFU mode.
 
-The tool then installs `app.bin` with dfu-util (`--app` picks another
-image). The configuration page is left alone, so the probe mode and the
-reported version survive; a version older than J46 (ST's updater leaves
+The tool then installs `app.bin` through the new bootloader's DFU
+interface (`--app` picks another image). The configuration page is left
+alone, so the probe mode and the reported version survive; a version older than J46 (ST's updater leaves
 the version it installed there, e.g. J32 on early probes) is reset to the
 default, which ST's current tools accept, and so is one written by
 ST-Link/V2 firmware (its last field is the SWIM version, which under the
@@ -367,7 +367,7 @@ protection makes the first 4 KiB of flash unwritable, and lifting it erases
 the whole chip, which without SWD access would leave a dead probe. The
 hybridlink application runs under ST's bootloader just as it does under its
 own. `update` then writes through ST's update protocol instead of
-dfu-util, and `set-type` tells ST's bootloader to start the application
+DFU, and `set-type` tells ST's bootloader to start the application
 again (it stays in update mode after a software reset). STLinkUpgrade can
 put ST's firmware back at any time.
 
@@ -401,7 +401,8 @@ hybridlink update
 
 This writes `app.bin` (or the image given after `update`): it sends the
 bootloader command (`F9 01`) to the running probe, waits for the DFU device
-and runs `dfu-util`. Done by hand:
+and writes the image through its DFU interface (the tool speaks DFU 1.1
+itself; dfu-util is not needed). Done by hand with dfu-util:
 
 ```bash
 hybridlink dfu
@@ -782,6 +783,14 @@ Tested on a Jolt Connect against an STM32F407:
   CMSIS-DAP and J-Link mode; refused during OpenOCD sessions (hla,
   stlink-dap, cmsis-dap, jlink), which carry on unaffected
 * bootloader: app -> DFU switch, dfu-util download/upload, return to app
+* `hybridlink update` / `install` without dfu-util since 0.9.8 (the tool
+  speaks DFU 1.1 itself)
+* interrupted update since 0.9.8: an update stopped part way (killed tool,
+  Ctrl-C) leaves the probe in its bootloader, also after `start-app` or the
+  ST protocol's leave command, and the next `hybridlink update` completes
+  it; before, `start-app` could start the half written image, which then
+  needed an SWD reflash. ST-LinkUpgrade still installs and starts ST's
+  firmware on the new bootloader
 * ST-LinkUpgrade 3.17.11: installs ST's V2J48M35 on a blank probe and from
   the hybridlink application; ST's firmware runs on the hybridlink
   bootloader (mass storage, VCP, debugging work) and switches back to the
