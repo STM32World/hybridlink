@@ -22,12 +22,18 @@ const IDS = {
   '1a86:8010': 'hybridlink, WCH-Link mode',
   '0483:3748': 'bootloader',
   '0483:374b': 'ST-Link/V2-1 (ST firmware)',
+  '1d50:6018': 'Black Magic Debug',
 };
 const FILTERS = Object.keys(IDS).map(k => {
   const [v, p] = k.split(':').map(x => parseInt(x, 16));
   return { vendorId: v, productId: p };
 });
 const BOOT_ID = '0483:3748';
+const BMP_ID = '1d50:6018';
+/* the bootloader mailbox word (common/layout.h) that Black Magic Debug built
+ * for hybridlink (STM32World/blackmagic-hybridlink) writes before its reset
+ * into the bootloader; an upstream stlink build would restart itself */
+const BOOT_MAGIC_DFU = 0xD0F0B007;
 const DFU = { DNLOAD: 1, GETSTATUS: 3, CLRSTATUS: 4, ABORT: 6,
               IDLE: 2, DNLOAD_IDLE: 5, MANIFEST: 7, ERROR: 10, XFER: 1024 };
 
@@ -65,7 +71,8 @@ function parseStVersion(s) {
 
 function imageStr(w, what) {
   if (w === 0xFFFFFFFF)
-    return what === 'bootloader' ? "not hybridlink (ST's or other)" : 'none installed';
+    return what === 'bootloader' ? "not hybridlink (ST's or other)"
+                                 : 'not hybridlink (none, or e.g. Black Magic Debug)';
   if (w === 0) return 'hybridlink, older than 0.8.1';
   return `hybridlink ${(w >> 16) & 255}.${(w >> 8) & 255}.${w & 255}`;
 }
@@ -168,6 +175,16 @@ async function reattach(what, want, timeout = 8000, then = null) {
 async function readProbe() {
   const p = { id: usbId(dev), kind: IDS[usbId(dev)] || 'unknown', serial: dev.serialNumber };
   p.boot = p.id === BOOT_ID;
+  if (p.id === BMP_ID) {
+    /* Black Magic Debug: the product string carries its version */
+    p.bmp = true;
+    const name = dev.productName || '';
+    const m = / (v\S+)$/.exec(name);
+    p.bmpVer = m ? m[1] : name;
+    p.bmpHl = name.includes('hybridlink');
+    hexSerial = p.serial;
+    return p;
+  }
   const v = await vinOpt(HL.GET_VERSION, 9);
   if (v && (v.length === 8 || v.length === 9)) {
     p.hl = true;
@@ -236,7 +253,10 @@ function render(p) {
     rows.push(['Application', imageStr(p.appImg, 'application')]);
   }
   if (p.boot) rows.push(['Running', p.hlBoot ? 'hybridlink bootloader (DFU)' : "ST's bootloader"]);
-  if (!p.hl && !p.boot) rows.push(['Firmware', "ST's"]);
+  if (p.bmp) {
+    rows.push(['Firmware', `Black Magic Debug ${p.bmpVer}` +
+               (p.bmpHl ? '' : ' (not the blackmagic-hybridlink build: SWD needed to change it)')]);
+  } else if (!p.hl && !p.boot) rows.push(['Firmware', "ST's"]);
   for (const [k, v] of rows) {
     const tr = info.insertRow();
     tr.insertCell().textContent = k;
@@ -258,18 +278,19 @@ function render(p) {
   if (p.hl) $('version').value = stVersion(p.reported);
   $('statuscard').hidden = !p.hl;
 
-  $('installcard').hidden = !(!p.hl && (!p.boot || !p.hlBoot)) || !!installing;
+  $('installcard').hidden = !(!p.hl && !p.bmp && (!p.boot || !p.hlBoot)) || !!installing;
 
   /* firmware */
-  $('fwcard').hidden = !(p.hl || (p.boot && p.hlBoot));
-  $('dfu').hidden = !p.hl;
+  $('fwcard').hidden = !(p.hl || (p.boot && p.hlBoot) || (p.bmp && p.bmpHl));
+  $('dfu').hidden = !(p.hl || p.bmp);
   $('startapp').hidden = !(p.boot && p.hlBoot && p.appImg !== undefined && p.appImg !== 0xFFFFFFFF);
   const img = manifest && manifest.images && manifest.images['app.bin'];
   const have = p.hl ? p.fw : (p.appImg !== undefined && p.appImg !== 0xFFFFFFFF
                               ? `${(p.appImg >> 16) & 255}.${(p.appImg >> 8) & 255}.${p.appImg & 255}` : null);
   $('fwinfo').textContent = img
     ? `Available: hybridlink ${img.version || '?'} (${img.size} bytes)` +
-      (have ? `, installed: ${have}` : ', no application installed')
+      (p.bmp ? `, running: Black Magic Debug ${p.bmpVer}`
+             : have ? `, installed: ${have}` : ', no hybridlink application installed')
     : 'No application image on the server: pick a file.';
   $('update').disabled = !img;
 }
@@ -357,7 +378,18 @@ async function enterBootloader(then = null) {
   if (probe && probe.boot) return dev;
   await serialRelease();
   log('restarting into the bootloader');
-  await vout(HL.ENTER_DFU, 0);
+  if (probe && probe.bmp) {
+    /* Black Magic Debug: DFU DETACH on its DFU runtime interface */
+    if (!probe.bmpHl)
+      throw new Error('this Black Magic Debug build restarts itself instead of staying in ' +
+                      'the bootloader: reflash the probe over SWD (hybridlink-full.bin)');
+    const ifn = dfuInterface(dev);
+    if (ifn === null) throw new Error('Black Magic Debug without a DFU interface');
+    await dev.claimInterface(ifn);
+    await dfuLeave(ifn);
+  } else {
+    await vout(HL.ENTER_DFU, 0);
+  }
   return reattach('bootloader', BOOT_ID, 8000, then);
 }
 
@@ -406,12 +438,34 @@ async function dfuWait(ifn, until) {
   }
 }
 
+/* the bytes of s in buf */
+function hasBytes(buf, s) {
+  const b = new Uint8Array(buf), n = s.length;
+  outer: for (let i = 0; i + n <= b.length; i++) {
+    for (let k = 0; k < n; k++) if (b[i + k] !== s[k]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+/* what the image is, for the log: a hybridlink application, or Black Magic
+ * Debug built for hybridlink (it must be able to return to the bootloader) */
 function checkImage(buf) {
   const dv = new DataView(buf);
-  if (buf.byteLength < 0x40 || dv.getUint32(IMAGE_MAGIC_OFF, true) !== IMAGE_MAGIC)
-    throw new Error('not a hybridlink application image (no HLNK marker)');
-  const w = dv.getUint32(IMAGE_VERSION_OFF, true);
-  return w >>> 24 === 0x56 ? `${(w >> 16) & 255}.${(w >> 8) & 255}.${w & 255}` : '?';
+  if (buf.byteLength >= 0x40 && dv.getUint32(IMAGE_MAGIC_OFF, true) === IMAGE_MAGIC) {
+    const w = dv.getUint32(IMAGE_VERSION_OFF, true);
+    return 'hybridlink ' + (w >>> 24 === 0x56 ? `${(w >> 16) & 255}.${(w >> 8) & 255}.${w & 255}` : '?');
+  }
+  if (hasBytes(buf, new TextEncoder().encode('Black Magic'))) {
+    const magic = new Uint8Array(4);
+    new DataView(magic.buffer).setUint32(0, BOOT_MAGIC_DFU, true);
+    if (!hasBytes(buf, magic))
+      throw new Error('a Black Magic Debug image that cannot return to the hybridlink ' +
+                      'bootloader (only SWD would bring hybridlink back): use the ' +
+                      'blackmagic-hybridlink build');
+    return 'Black Magic Debug';
+  }
+  throw new Error('not a hybridlink application image (no HLNK marker)');
 }
 
 async function dfuDownload(buf) {
@@ -457,8 +511,8 @@ const notBoot = d => usbId(d) !== BOOT_ID;
 const notHlBoot = d => notBoot(d) || (d.configuration && d.configuration.interfaces.length === 1);
 
 async function update(buf, label) {
-  const ver = checkImage(buf);
-  log(`updating the application to hybridlink ${ver} (${label}, ${buf.byteLength} bytes)`);
+  const what = checkImage(buf);
+  log(`updating the application to ${what} (${label}, ${buf.byteLength} bytes)`);
   const flash = async () => {
     if (probe.hlBoot) {
       await dfuDownload(buf);

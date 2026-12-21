@@ -61,6 +61,11 @@
     <button id="dfu">Restart into the bootloader</button>
     <button id="startapp" hidden>Start the application</button>
   </div>
+  <p class="muted">Black Magic Debug for these probes: pick
+  <code>blackmagic_hybridlink_firmware.bin</code> from a
+  <a href="https://github.com/STM32World/blackmagic-hybridlink/releases">blackmagic-hybridlink release</a>
+  as the file (GPLv3, not supported by the Black Magic Debug project); Update application brings
+  hybridlink back.</p>
 </section>
 
 <section id="statuscard" class="card" hidden>
@@ -98,7 +103,8 @@
 <pre>SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748|374b|3752", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="0d28", ATTR{idProduct}=="0204", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="1366", ATTR{idProduct}=="0105", TAG+="uaccess"
-SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="8010", TAG+="uaccess"</pre>
+SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="8010", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6018", TAG+="uaccess"</pre>
   </details>
 </section>
 </main>

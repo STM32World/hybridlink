@@ -218,7 +218,9 @@ hybridlink update --serial <serial>          # back to hybridlink (app.bin)
 Under Black Magic Debug the probe is `1d50:6018` with the same serial number:
 GDB server on the first serial port (`target extended-remote /dev/ttyACM0`),
 target UART on the second. `hybridlink probe`, `info`, `version` and `dfu` work
-on it; the other commands need hybridlink back. Its "enter bootloader"
+on it; the other commands need hybridlink back. The [web UI](#web-ui) does the
+same: pick the image as the file under Firmware update, and Update application
+brings hybridlink back. Its "enter bootloader"
 (DFU detach, also `dfu-util -e`) writes the hybridlink bootloader's RAM mailbox,
 so the probe stays in DFU. Upstream `stlink` builds don't do that and would
 restart themselves, so only SWD would bring hybridlink back: `update` refuses
@@ -284,6 +286,7 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748|374b|3752", TAG
 SUBSYSTEM=="usb", ATTR{idVendor}=="0d28", ATTR{idProduct}=="0204", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="1366", ATTR{idProduct}=="0105", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="8010", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6018", TAG+="uaccess"
 ```
 
 On Windows, hybridlink 0.9.5 and later needs no driver (see
