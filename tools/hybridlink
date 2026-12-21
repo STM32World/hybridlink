@@ -22,7 +22,9 @@
   hybridlink update [app.bin] [--serial SN]
                                       switch to the bootloader and flash the
                                       application (DFU, or ST's protocol
-                                      when the probe kept ST's bootloader)
+                                      when the probe kept ST's bootloader);
+                                      also from and to Black Magic Debug
+                                      (STM32World/blackmagic-hybridlink)
   hybridlink install [image] [--app app.bin] [--serial SN]
                                       replace the probe's bootloader (ST's,
                                       DAPLink's or an older hybridlink one)
@@ -62,6 +64,7 @@ DAP_IDS = ((0x0D28, 0x0204),)            # hybridlink in CMSIS-DAP mode
 WCH_IDS = ((0x1A86, 0x8010),)            # hybridlink in WCH-Link mode
 JLINK_IDS = ((0x1366, 0x0105),)          # hybridlink in J-Link mode
 HL_IDS = DAP_IDS + WCH_IDS + JLINK_IDS   # non-ST identities
+BMP_IDS = ((0x1D50, 0x6018),)            # Black Magic Debug (blackmagic-hybridlink)
 MODES = {"stlink": 0, "st": 0, "st-link": 0, "dap": 1, "daplink": 1, "cmsis-dap": 1,
          "wch": 2, "wchlink": 2, "jlink": 3, "j-link": 3}
 MODE_NAMES = {0: "ST-Link", 1: "CMSIS-DAP", 2: "WCH-Link", 3: "J-Link"}
@@ -140,11 +143,15 @@ def find(serial, wait=0.0):
         for d in usb.core.find(find_all=True):
             ids = (d.idVendor, d.idProduct)
             st = d.idVendor == ST_VID and d.idProduct in ST_PIDS
-            if not st and ids not in HL_IDS:
+            if not st and ids not in HL_IDS + BMP_IDS:
                 continue
             sn = serial_of(d, errors)
             if serial is not None and not same_probe(sn, serial):
                 continue
+            if ids in BMP_IDS:
+                if bmp_on_hybridlink(d):
+                    return d
+                continue                    # a BMP on its own hardware
             if not st and hl_versions(d) is None:
                 continue                    # some other CMSIS-DAP probe / a WCH-Link
             return d
@@ -161,6 +168,50 @@ def find(serial, wait=0.0):
 def is_dap(d):
     """hybridlink in a mode without the ST protocol (CMSIS-DAP, WCH-Link)"""
     return (d.idVendor, d.idProduct) in HL_IDS
+
+
+def is_bmp(d):
+    return (d.idVendor, d.idProduct) in BMP_IDS
+
+
+def bmp_product(d):
+    try:
+        return d.product or "Black Magic Probe"
+    except (usb.core.USBError, ValueError):
+        return "Black Magic Probe"
+
+
+def bmp_on_hybridlink(d):
+    """Black Magic Debug's stlink platform, which runs on hybridlink's
+    hardware and bootloader (blackmagic-hybridlink, or an upstream stlink
+    build); a Black Magic Probe on its own hardware has its own bootloader"""
+    return "(ST-Link" in bmp_product(d)
+
+
+def bmp_hybridlink_build(d):
+    """the blackmagic-hybridlink build, whose DFU detach leads back to the
+    hybridlink bootloader (an upstream stlink build restarts itself)"""
+    return "hybridlink" in bmp_product(d)
+
+
+def bmp_version(d):
+    p = bmp_product(d)
+    m = re.search(r" (v\S+)$", p)
+    return f"Black Magic Debug {m.group(1)}" if m else p
+
+
+BMP_BACK = "hybridlink update [app.bin] brings hybridlink back"
+BOOT_MAGIC_DFU = 0xD0F0B007              # common/layout.h: stay in the bootloader
+
+
+def bmp_image_returns(data):
+    """None for an image that is not Black Magic Debug, else whether it
+    writes the bootloader mailbox before its reset into the bootloader
+    (blackmagic-hybridlink does; an upstream stlink build would restart
+    itself on every DFU detach and need SWD to get hybridlink back)"""
+    if b"Black Magic" not in data:
+        return None
+    return BOOT_MAGIC_DFU.to_bytes(4, "little") in data
 
 
 def cmd(d, b, n=0):
@@ -236,6 +287,10 @@ def mode_choices(d):
 
 def info(d):
     print(f"serial   {serial_of(d)}")
+    if is_bmp(d):
+        print(f"firmware {bmp_version(d)} (USB {d.idVendor:04x}:{d.idProduct:04x})")
+        print(f"         {BMP_BACK}")
+        return
     m = hl_mode(d)
     if m is not None:
         print(f"mode     {MODE_NAMES.get(m, m)}")
@@ -279,7 +334,7 @@ def hl_images(d):
 def image_str(w, what):
     if w == 0xFFFFFFFF:
         return "not hybridlink (ST's or other firmware)" if what == "bootloader" \
-            else "none (no hybridlink application installed)"
+            else "not hybridlink (none, or other firmware such as Black Magic Debug)"
     if w == 0:
         return "hybridlink, older than 0.8.1 (does not record its version)"
     return f"hybridlink {(w >> 16) & 0xFF}.{(w >> 8) & 0xFF}.{w & 0xFF}"
@@ -288,6 +343,10 @@ def image_str(w, what):
 def version(d):
     """installed bootloader and application versions"""
     print(f"serial      {serial_of(d)}")
+    if is_bmp(d):
+        print("bootloader  unknown while Black Magic Debug runs (hybridlink dfu, then version)")
+        print(f"application {bmp_version(d)}")
+        return
     im = hl_images(d)
     if im:
         print(f"bootloader  {image_str(im[0], 'bootloader')}")
@@ -315,7 +374,19 @@ def version(d):
 
 def enter_dfu(d):
     # the vendor request works in every hybridlink mode, also when the
-    # ST-Link command stream is out of step; ST's firmware only knows F9
+    # ST-Link command stream is out of step; ST's firmware only knows F9;
+    # Black Magic Debug has a DFU runtime interface (DFU DETACH)
+    if is_bmp(d):
+        ifn, _ = dfu_interface(d)
+        if ifn is None:
+            sys.exit("Black Magic Debug without a DFU interface")
+        try:
+            usb.util.claim_interface(d, ifn)
+            d.ctrl_transfer(0x21, DFU_DETACH, 1000, ifn, None, 1000)
+        except usb.core.USBError:
+            pass                            # it resets before answering
+        usb.util.dispose_resources(d)
+        return
     if hl_versions(d) is not None:
         try:
             d.ctrl_transfer(0x40, HL_REQ_ENTER_DFU, 0, HL_REQ_MAGIC, None, 1000)
@@ -636,7 +707,8 @@ def wait_app(sn, timeout):
     while time.time() - t < timeout:
         for x in usb.core.find(find_all=True):
             ids = (x.idVendor, x.idProduct)
-            if not ((x.idVendor == ST_VID and x.idProduct in ST_PIDS) or ids in HL_IDS):
+            if not ((x.idVendor == ST_VID and x.idProduct in ST_PIDS)
+                    or ids in HL_IDS + BMP_IDS):
                 continue
             if not same_probe(serial_of(x, []), sn):
                 continue
@@ -654,6 +726,8 @@ def start_app(d):
     """leave the bootloader (F3 07 for ST's, DFU DETACH for the hybridlink
     one) and check the application"""
     sn = serial_of(d)
+    if is_bmp(d):
+        sys.exit(f"{bmp_version(d)} is running; {BMP_BACK}")
     if d.idProduct != BOOT_PID or st_v2_app(d):
         o = hl_versions(d)
         m = hl_mode(d) if o else None
@@ -666,6 +740,10 @@ def start_app(d):
     d = wait_app(sn, 10.0)
     if d is None:
         sys.exit("the probe did not leave its bootloader")
+    if is_bmp(d):
+        print(f"{bmp_version(d)} running (USB {d.idVendor:04x}:{d.idProduct:04x})")
+        usb.util.dispose_resources(d)
+        return
     o = hl_versions(d)
     m = hl_mode(d) if o else None
     usb.util.dispose_resources(d)
@@ -1105,6 +1183,12 @@ def describe(d):
     ids = (d.idVendor, d.idProduct)
     usbid = f"{d.idVendor:04x}:{d.idProduct:04x}"
     try:
+        if ids in BMP_IDS:
+            if not bmp_on_hybridlink(d):
+                return "Black Magic Probe", bmp_version(d), ""
+            return ("Black Magic Debug", bmp_version(d),
+                    "update installs hybridlink" if bmp_hybridlink_build(d)
+                    else "not the blackmagic-hybridlink build: SWD needed to change it")
         o = hl_versions(d)
         if o is not None:                   # hybridlink application
             m = hl_mode(d)
@@ -1145,7 +1229,7 @@ def probe_list():
     rows = []
     for d in usb.core.find(find_all=True):
         if not (d.idVendor in (ST_VID, 0x1366) or (d.idVendor, d.idProduct) in
-                HL_IDS + ((0x1A86, 0x8012),)):
+                HL_IDS + BMP_IDS + ((0x1A86, 0x8012),)):
             continue
         r = describe(d)
         if r is None:
@@ -1410,6 +1494,12 @@ def main():
         return
     d = find(a.serial)
     sn = serial_of(d)
+    if is_bmp(d) and a.action not in ("info", "version", "start-app", "dfu", "update"):
+        sys.exit(f"{bmp_version(d)} runs on the probe; {BMP_BACK}")
+    if is_bmp(d) and a.action in ("dfu", "update") and not bmp_hybridlink_build(d):
+        sys.exit(f"{bmp_version(d)} is not the blackmagic-hybridlink build: its DFU detach\n"
+                 "restarts it instead of staying in the hybridlink bootloader. Reflash the\n"
+                 "probe over SWD (hybridlink-full.bin)")
     if a.action == "info":
         info(d)
         return
@@ -1450,6 +1540,10 @@ def main():
         a.arg = a.arg or image_path("app.bin")
         if not os.path.isfile(a.arg):
             sys.exit(f"{a.arg} not found (run make, or make install)")
+        if bmp_image_returns(open(a.arg, "rb").read()) is False:
+            sys.exit(f"{a.arg} is a Black Magic Debug image that cannot return to the\n"
+                     "hybridlink bootloader: once installed, only SWD brings hybridlink\n"
+                     "back. Use the blackmagic-hybridlink build")
     if st_v2_app(d):
         sys.exit(V2_REPLUG)
     if d.idProduct != BOOT_PID:
@@ -1473,9 +1567,11 @@ def main():
     t = time.time()
     while time.time() - t < 8.0:
         p = [x for x in usb.core.find(find_all=True)
-             if x.idVendor in (ST_VID, 0x0D28, 0x1A86, 0x1366) and x.idProduct != BOOT_PID
+             if x.idVendor in (ST_VID, 0x0D28, 0x1A86, 0x1366, 0x1D50) and x.idProduct != BOOT_PID
              and same_probe(serial_of(x), sn)]
         if p:
+            if is_bmp(p[0]):
+                print(f"  {bmp_version(p[0])} running; {BMP_BACK}")
             usb.util.dispose_resources(p[0])
             return
         time.sleep(0.2)

@@ -200,6 +200,30 @@ CH32V307), SWDIO to SWDIO/DIO (PA13), GND, and the VCP to a target UART.
 The protocol notes, as observed on a genuine WCH-Link, are in
 [docs/wch.md](docs/wch.md).
 
+### Black Magic Debug
+
+[Black Magic Debug](https://codeberg.org/blackmagic-debug/blackmagic) (a GDB
+server on the probe) is not a hybridlink mode: it is a separate, GPLv3 firmware
+image that replaces the hybridlink application and runs under the hybridlink
+bootloader. [STM32World/blackmagic-hybridlink](https://github.com/STM32World/blackmagic-hybridlink)
+builds it for these probes (Cortex-M, STM32, RP2040/RP2350 targets; releases
+carry `blackmagic_hybridlink_firmware.bin`). It is not supported by the Black
+Magic Debug project. The tool switches in both directions:
+
+```sh
+hybridlink update blackmagic_hybridlink_firmware.bin --serial <serial>
+hybridlink update --serial <serial>          # back to hybridlink (app.bin)
+```
+
+Under Black Magic Debug the probe is `1d50:6018` with the same serial number:
+GDB server on the first serial port (`target extended-remote /dev/ttyACM0`),
+target UART on the second. `hybridlink probe`, `info`, `version` and `dfu` work
+on it; the other commands need hybridlink back. Its "enter bootloader"
+(DFU detach, also `dfu-util -e`) writes the hybridlink bootloader's RAM mailbox,
+so the probe stays in DFU. Upstream `stlink` builds don't do that and would
+restart themselves, so only SWD would bring hybridlink back: `update` refuses
+such an image.
+
 ## Downloads
 
 No toolchain needed: each [release](https://github.com/STM32World/hybridlink/releases)
