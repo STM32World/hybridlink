@@ -1,11 +1,9 @@
 # hybridlink
 
-> [!WARNING]
-> hybridlink is work in progress and has not been tested enough yet. It
-> does not ship on production Jolt Connect or Streamline Connect probes yet
-> (it will soon). Converting a probe now, over USB or SWD, is entirely at
-> your own risk: a failed or interrupted install can leave a probe that
-> needs an SWD reflash, and going back to DAPLink always needs SWD.
+> [!NOTE]
+> hybridlink is the firmware Jolt Connect and Streamline Connect probes ship
+> with. Other probes (ST-Link/V2-1 boards, ST-Link/V2 clones, DAPLink) are
+> converted over USB; going back to DAPLink needs SWD.
 
 Open-source multi-mode debug probe firmware, written from scratch on top of
 [TinyUSB](lib/tinyusb). One firmware, several probe personalities selected
