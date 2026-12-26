@@ -421,6 +421,13 @@ void hal_vcp_config(uint32_t baud, uint8_t bits, uint8_t parity, uint8_t stop)
     DMA1_IFCR = 0xFu << 20;
     vcp_rx_wraps = 0;
     vcp_rx_tail = 0;
+    /* drop what is still queued for the target: it was meant for the old
+     * line settings, and CR1 = 0 above has cleared TXEIE, so a full ring
+     * would never drain again (hal_vcp_tx, the only place that sets TXEIE,
+     * is not called while the ring has no space). The interrupt cannot
+     * touch the ring now that TXEIE is clear. */
+    vcp_tx_head = 0;
+    vcp_tx_tail = 0;
     DMA1_CCR(6) = DMA_CCR_MINC | DMA_CCR_CIRC | (1u << 1) /* TCIE */ | DMA_CCR_EN;
     NVIC_IPR(IRQ_DMA1_CH6) = 0x80;
     nvic_enable(IRQ_DMA1_CH6);
