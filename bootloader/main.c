@@ -20,6 +20,7 @@
 #include "layout.h"
 #include "image.h"
 #include "st_proto.h"
+#include "usb_guard.h"
 
 /* ---- header used by ST's application firmware ------------------------ */
 
@@ -248,6 +249,13 @@ int main(void)
                 image_commit();
             else
                 image_discard();
+            restart();
+        }
+        if (usb_guard_lost()) {
+            /* the host lost us (see usb_guard.c): come back in here, not
+             * in the application. An unfinished download stays unfinished
+             * (its first page is held back), the next update completes it */
+            boot_request_dfu();
             restart();
         }
         if (leave) {

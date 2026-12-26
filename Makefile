@@ -24,7 +24,7 @@ LDFLAGS += $(PORT_CFLAGS) -nostartfiles --specs=$(LIBC_SPECS) \
 
 TUSB_SRC := $(TUSB)/tusb.c $(TUSB)/common/tusb_fifo.c $(TUSB)/device/usbd.c \
             $(PORT_TUSB_SRC)
-COMMON_SRC := common/usb_serial.c $(PORT_SRC)
+COMMON_SRC := common/usb_serial.c common/usb_guard.c $(PORT_SRC)
 
 ST_COMPAT ?= 1
 # 1: DFU upload reads back any application, also ST's firmware installed

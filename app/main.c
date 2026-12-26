@@ -10,6 +10,7 @@
 #include "layout.h"
 #include "settings.h"
 #include "target_query.h"
+#include "usb_guard.h"
 #include "stlink.h"
 #include "dap.h"
 #include "jlink.h"
@@ -36,46 +37,6 @@ static void restart(bool dfu)
     if (dfu)
         boot_request_dfu();
     hal_system_reset();
-}
-
-/* A USB bus reset the host did not send. A short dip of the probe's supply
- * (a target blade plugged in or pulled on a Streamline backplane) can look
- * like one to the USB macrocell while the hub sees no disconnect: the device
- * drops to address 0, and the host, still using the old address, gets no
- * answer (every request STALLs) until the port is reset by hand. After a real
- * bus reset the host sends its first SETUP within milliseconds, so a probe
- * that was configured, saw a bus reset (TinyUSB clears "connected" until the
- * next SETUP) and hears nothing for USB_LOST_MS restarts with a disconnect,
- * and the host enumerates it again. A suspended bus (host asleep) is left
- * alone. */
-#define USB_LOST_MS 1000u
-
-static void usb_guard(void)
-{
-    static bool was_mounted;
-    static uint32_t lost_at;
-    static bool lost;
-
-    if (tud_mounted()) {
-        was_mounted = true;
-        lost = false;
-        return;
-    }
-    if (tud_connected() || !was_mounted) {
-        was_mounted = false;                /* the host is talking to us */
-        lost = false;
-        return;
-    }
-    if (tud_suspended()) {
-        lost = false;
-        return;
-    }
-    if (!lost) {
-        lost = true;
-        lost_at = hal_millis();
-    } else if (hal_millis() - lost_at >= USB_LOST_MS) {
-        restart(false);
-    }
 }
 
 int main(void)
@@ -123,7 +84,8 @@ int main(void)
         vcp_task();
         settings_task();
         tq_task();
-        usb_guard();
+        if (usb_guard_lost())               /* see usb_guard.c */
+            restart(false);
         enum settings_restart r = settings_restart_requested();
         if (r != RESTART_NONE)
             restart(r == RESTART_DFU);
