@@ -837,7 +837,10 @@ Tested on a Jolt Connect against an STM32F407:
   (16 KiB burst at 921600 baud, byte exact, while SWD is busy);
   STM32F407 at 2 Mbit/s with OpenOCD reading memory back to back over
   SWD: 5 minutes of target -> host at the full 200 kB/s (60 MB) and
-  5 minutes of full-duplex echo of random data, both byte exact
+  5 minutes of full-duplex echo of random data, both byte exact;
+  since 1.0.0, host -> target keeps flowing through 1000 baud changes
+  during a 2 Mbit/s stream and through baud changes during a 9600-baud
+  stream
 * SWO: 2 Mbaud UART/NRZ trace, sustained full rate (100 KB, ~200 KB/s)
   and paced streams byte exact with a polling host, also with 256-byte
   host reads as OpenOCD does; OpenOCD capture of 8 x 100000 ITM characters
@@ -927,6 +930,13 @@ hybridlink vcp-status
 It shows the bytes received from the target, delivered and dropped, the
 UART error flags and the longest time the probe left the receiver
 unserviced since the last call.
+
+Host data for the target waits in a 512-byte ring that the UART empties.
+A new line coding from the host (baud rate, data bits, parity, stop bits)
+drops what is still in it, since those bytes were meant for the old
+settings. Before 1.0.0, a line coding change while the ring was full
+stopped host -> target data until the probe was reset (issue 5: at 9600
+baud a baud change during a stream hit it every time, at 2 Mbit/s rarely).
 
 Not tested yet: multidrop TARGETSEL (the RP2350 configuration does not use
 it; an RP2040 would), Windows.
