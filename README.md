@@ -92,6 +92,19 @@ available to the target. Beyond 500 mA it depends on the port: many ports
 (chargers, USB 3 and USB-C ports) supply more without asking, but the probe
 does not negotiate it.
 
+A load step on the target supply dips the probe's own supply too, for
+example a blade plugged in or pulled on a powered Streamline backplane. A
+big dip resets the probe, which then simply enumerates again. A small one
+can make the USB macrocell see a bus reset the host never sent: the probe
+drops to address 0 while the host keeps using the old one, so every request
+fails (STALL / `Pipe error`) until the port is reset or the probe is
+unplugged. The application and the bootloader watch for this
+([common/usb_guard.c](common/usb_guard.c)): when no SETUP arrives within
+1 s of a bus reset that followed a configured state, and the bus is not
+suspended, the probe disconnects and restarts, and the host enumerates it
+again about 1.5 s after the dip. A genuine port reset from the host is
+followed by SETUPs at once and leaves the probe alone.
+
 ## Probe modes
 
 | mode | USB | for |
@@ -587,6 +600,10 @@ page is kept when the version is rewritten.
   reads back any application.
 * Leaves for the application on DFU detach or the bus reset after
   `dfu-util -R`.
+* After a bus reset the host never sent (see [USB power](#usb-power)) it
+  restarts into itself, not into the application; an update cut short
+  this way stays in update mode, and the next `hybridlink update`
+  completes it.
 
 ## Source layout
 
@@ -797,6 +814,12 @@ Tested on a Jolt Connect against an STM32F407:
 * target swapped while the probe stays powered (Streamline blades,
   H723 -> C551) since 0.9.2: CubeProgrammer and st-info find the new
   target without a replug of the probe
+* blade plugged in or pulled on a powered backplane (on master after
+  1.0.0): a supply dip that left the probe answering every USB request with
+  STALL until it was unplugged now makes it reconnect by itself within
+  about 1.5 s, in the application and in the bootloader (also part way
+  through an update); tested with a bus reset forced from the device side
+  and with genuine host port resets, which cause no restart
 * SWD error recovery since 0.9.7: an access port transaction that never
   completes (an STM32H723 FMC read waiting for a memory that is not
   there) is aborted, and after a protocol error (no ACK) the probe
