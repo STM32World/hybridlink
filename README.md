@@ -814,8 +814,8 @@ Tested on a Jolt Connect against an STM32F407:
 * target swapped while the probe stays powered (Streamline blades,
   H723 -> C551) since 0.9.2: CubeProgrammer and st-info find the new
   target without a replug of the probe
-* blade plugged in or pulled on a powered backplane (on master after
-  1.0.0): a supply dip that left the probe answering every USB request with
+* blade plugged in or pulled on a powered backplane since 1.0.1: a
+  supply dip that left the probe answering every USB request with
   STALL until it was unplugged now makes it reconnect by itself within
   about 1.5 s, in the application and in the bootloader (also part way
   through an update); tested with a bus reset forced from the device side
