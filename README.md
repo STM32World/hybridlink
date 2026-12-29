@@ -609,7 +609,8 @@ page is kept when the version is rewritten.
 
 ```
 common/            portable: HAL interface, flash layout, USB IDs, serial number
-boards/<board>/    pin assignment (board.h)
+boards/<board>/    pin assignment (board.h); nucleo64 adds the Nucleo-64
+                   target power switch and clock output
 port/<mcu>/        MCU support: startup, linker scripts, HAL, SWD pin I/O,
                    a minimal device header for TinyUSB
 bootloader/        DFU bootloader (TinyUSB DFU class)
@@ -687,6 +688,76 @@ linker scripts; a new board needs a `boards/<board>/board.h`. Select them with
 | PA0 | target voltage (1:2 divider) |
 | PA9 | status LEDs: high red, low blue, tri-state off (see Status LED) |
 | PA15 | USB D+ pull-up control |
+
+## Hybridlink on Nucleo-64 boards
+
+The ST-Link/V2-1 on a Nucleo-64 board (MB1136) has the same MCU, crystal
+and pins as the Jolt Connect, so the standard image runs on it: SWD, VCP
+and SWO work. The Nucleo board wires two more signals from the probe MCU to
+the target side, and the standard image leaves both alone:
+
+| Pin | Nucleo-64 (MB1136) | Jolt / Streamline Connect |
+|-----|--------------------|---------------------------|
+| PB15 | target 5 V switch (P-MOSFET T2, gate pulled up to U5V by R28; low = on) | not connected |
+| PA8 | MCO: the probe's 8 MHz clock for the target's HSE bypass | not connected |
+
+With the standard image the target of a Nucleo board powered through the
+ST-Link USB port therefore stays without power, and target firmware that
+expects the 8 MHz clock on its HSE input does not start that clock.
+
+A separate image, built with `make BOARD=nucleo64`
+([boards/nucleo64/board.h](boards/nucleo64/board.h)), adds both:
+
+* **Clock:** the application puts the 8 MHz HSE on PA8 as soon as it
+  starts.
+* **Target power:** switched on once the host has configured the probe.
+  150 ms after the configuration the switch is pulsed for 75 ms with
+  growing on-times (1 µs to about 220 µs every 250 µs), then stays on. The
+  target is held in reset during the ramp and for 15 ms after it. Switched
+  on hard, a target with a large input capacitance (a display shield, for
+  example) pulls the probe's own supply down while the host is still
+  configuring it, and the host gives up on the probe (Linux: `can't set
+  config #1, error -32`).
+* The bootloader does not drive PB15, so the target is off while the probe
+  is in the bootloader and after every restart of the probe (`set-type`,
+  `update`, `dfu`, the USB recovery restart), until the application is
+  configured again.
+
+**Why a separate image.** Every release ships one `app.bin` for all
+supported probes, and `hybridlink update`, `hybridlink install` and the web
+UI all install that image. Folding the Nucleo support into it would mean
+either probing PB15 at start-up on every probe (including the ST-Link/V2
+clones, whose wiring is not known) or switching a target reset and power on
+at every enumeration. On a Streamline backplane with the Streamline
+Connect's NRST solder jumper closed (it is open by default), that would reset
+the target blade each time the probe enumerates. The Nucleo code is therefore compiled
+only into the `nucleo64` build, and the standard images stay byte for byte
+what they were without it. The Nucleo image is not part of the releases
+and has not been tested on a Nucleo board by the maintainers. The design
+comes from GitHub issue 6, whose author tested their own version of it on an
+MB1136 rev C (NUCLEO-F411RE), bare and with a 2.8" display shield; this
+implementation follows that design. Other board revisions are untested.
+
+Building and installing (the images go to `build-nucleo64/`):
+
+```bash
+make BOARD=nucleo64
+```
+
+```bash
+tools/hybridlink install build-nucleo64/installer.bin --app build-nucleo64/app.bin
+```
+
+Later updates:
+
+```bash
+tools/hybridlink update build-nucleo64/app.bin
+```
+
+In the web UI, use the file chooser next to Update with
+`build-nucleo64/app.bin`. A plain `hybridlink update` or the web UI's
+Update button installs the standard image, after which the target is
+without power and clock again until the Nucleo image is put back.
 
 ## Hybridlink on Blue Pill
 

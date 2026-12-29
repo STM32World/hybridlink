@@ -9,7 +9,13 @@ LIBC_INC   ?= /usr/arm-none-eabi/include
 CC      := $(CROSS)gcc
 OBJCOPY := $(CROSS)objcopy
 SIZE    := $(CROSS)size
+# other boards build into their own folder, e.g. make BOARD=nucleo64 ->
+# build-nucleo64/ (see "Hybridlink on Nucleo-64 boards" in README.md)
+ifeq ($(BOARD),jolt_connect)
 BUILD   ?= build
+else
+BUILD   ?= build-$(BOARD)
+endif
 
 TUSB    := lib/tinyusb/src
 PORTDIR := port/$(PORT)

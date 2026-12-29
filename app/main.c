@@ -7,6 +7,7 @@
  */
 #include "tusb.h"
 #include "hal.h"
+#include "board.h"
 #include "layout.h"
 #include "settings.h"
 #include "target_query.h"
@@ -82,6 +83,9 @@ int main(void)
         else
             stlink_usb_task();
         vcp_task();
+#ifdef PWR_EN_PORT
+        hal_target_power_task(tud_mounted());   /* Nucleo-64: target 5 V */
+#endif
         settings_task();
         tq_task();
         if (usb_guard_lost())               /* see usb_guard.c */

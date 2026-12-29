@@ -336,7 +336,99 @@ void hal_target_init(void)
     gpio_mode(SWDIO_PORT, SWDIO_PIN, GPIO_OUT_PP_50);
     RCC_AHBENR |= RCC_AHB_DMA1;
     adc_init();
+#ifdef BOARD_MCO_HSE
+    /* MCO = HSE: the target runs from the probe's 8 MHz clock (HSE bypass) */
+    RCC_CFGR = (RCC_CFGR & ~(7u << 24)) | (6u << 24);
+    gpio_mode(GPIOA_BASE, 8, GPIO_AF_PP_50);
+#endif
+#ifdef PWR_EN_PORT
+    GPIO_BSRR(PWR_EN_PORT) = 1u << PWR_EN_PIN;      /* released: target off */
+    gpio_mode(PWR_EN_PORT, PWR_EN_PIN, GPIO_OUT_OD_10);
+#endif
 }
+
+#ifdef PWR_EN_PORT
+/*
+ * Target 5 V switch with soft-start (Nucleo-64 MB1136: P-MOSFET T2, gate
+ * pulled up to U5V, PWR_EN low = on).
+ *
+ * Switched on only once the host has configured the probe, as the USB
+ * specification asks. Switching it on hard lets a target with a large input
+ * capacitance (a display shield, for example) pull the probe's own supply
+ * down while the host is still configuring it, and the configuration fails.
+ * So the switch is pulsed for a short time every 250 us, the pulses growing
+ * from 1 us to about 220 us over 75 ms, before it stays on. The target is
+ * held in reset during the ramp and for 15 ms after it, so it starts on a
+ * settled supply.
+ */
+#define PWR_DELAY_MS        150u    /* after configuration                */
+#define PWR_STEP_US         250u    /* pulse period                       */
+#define PWR_STEPS           300u
+#define PWR_FINE_STEPS      200u    /* 1..20 us, timed with IRQs masked   */
+#define PWR_SETTLE_MS       15u     /* reset held after the ramp          */
+
+enum pwr_state { PWR_OFF, PWR_WAIT, PWR_RAMP, PWR_SETTLE, PWR_ON };
+
+static enum pwr_state pwr_state;
+static uint32_t pwr_ms;             /* start of WAIT / SETTLE             */
+static uint32_t pwr_cyc;            /* DWT time of the last pulse         */
+static uint32_t pwr_step;
+
+static uint32_t pwr_pulse_us(uint32_t step)
+{
+    if (step < PWR_FINE_STEPS)
+        return 1u + step * 19u / (PWR_FINE_STEPS - 1u);    /* 1..20 us    */
+    return 21u + (step - PWR_FINE_STEPS) * 2u;              /* 21..219 us  */
+}
+
+void hal_target_power_task(bool configured)
+{
+    switch (pwr_state) {
+    case PWR_OFF:
+        if (configured) {
+            pwr_state = PWR_WAIT;
+            pwr_ms = hal_millis();
+        }
+        break;
+    case PWR_WAIT:
+        if (hal_millis() - pwr_ms < PWR_DELAY_MS)
+            break;
+        hal_target_nrst(true);
+        pwr_step = 0;
+        pwr_cyc = DWT_CYCCNT - PWR_STEP_US * (SYSCLK_HZ / 1000000u);
+        pwr_state = PWR_RAMP;
+        break;
+    case PWR_RAMP: {
+        if (DWT_CYCCNT - pwr_cyc < PWR_STEP_US * (SYSCLK_HZ / 1000000u))
+            break;
+        uint32_t us = pwr_pulse_us(pwr_step);
+        bool masked = pwr_step < PWR_FINE_STEPS;
+        pwr_cyc = DWT_CYCCNT;
+        if (masked)
+            __disable_irq();
+        GPIO_BRR(PWR_EN_PORT) = 1u << PWR_EN_PIN;
+        hal_delay_us(us);
+        GPIO_BSRR(PWR_EN_PORT) = 1u << PWR_EN_PIN;
+        if (masked)
+            __enable_irq();
+        if (++pwr_step == PWR_STEPS) {
+            GPIO_BRR(PWR_EN_PORT) = 1u << PWR_EN_PIN;   /* on for good */
+            pwr_ms = hal_millis();
+            pwr_state = PWR_SETTLE;
+        }
+        break;
+    }
+    case PWR_SETTLE:
+        if (hal_millis() - pwr_ms >= PWR_SETTLE_MS) {
+            hal_target_nrst(false);
+            pwr_state = PWR_ON;
+        }
+        break;
+    case PWR_ON:                    /* stays on until the probe restarts */
+        break;
+    }
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* VCP: USART2, RX by circular DMA (ch6), TX by interrupt ring         */

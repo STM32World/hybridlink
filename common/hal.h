@@ -47,6 +47,10 @@ bool     hal_flash_write(uint32_t addr, const void *data, uint32_t len);
 /* ---- target interface (application) --------------------------------- */
 void     hal_target_init(void);         /* SWD pins idle, NRST released    */
 void     hal_target_nrst(bool assert);
+/* boards with a target power switch (PWR_EN_PORT in board.h) only: switches
+ * the target supply on, with a soft-start, once the host has configured the
+ * probe; call from the main loop */
+void     hal_target_power_task(bool configured);
 /* raw ADC readings: internal reference and target VCC divider            */
 void     hal_target_voltage(uint32_t *vref_raw, uint32_t *vtarget_raw);
 
